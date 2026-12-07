@@ -70,6 +70,14 @@ def parse_args(args):
         help="Output folder for artifacts",
         default=None,
     )
+    parser.add_argument(
+        "--gn-arg",
+        dest="extra_gn_args",
+        help="Extra GN argument for every build, e.g. angle_enable_vulkan=false"
+        " (repeatable)",
+        action="append",
+        default=[],
+    )
 
     parser.set_defaults(loglevel=logging.INFO)
 
@@ -104,6 +112,7 @@ def main(args):
         branch=args.branch,
         storage_manager=storage_manager,
         logger_level=args.loglevel,
+        extra_gn_args=args.extra_gn_args,
     )
     angle.build(
         output_artifact_mode=args.output_artifact_mode,

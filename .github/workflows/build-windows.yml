@@ -1,0 +1,120 @@
+name: Build Windows artifacts
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+env:
+  ANGLE_BUILDER_OUTPUT_FOLDER: angle-builder-output
+  D3D11_ONLY: >-
+    --gn-arg angle_enable_vulkan=false
+    --gn-arg angle_enable_gl=false
+    --gn-arg angle_enable_d3d9=false
+    --gn-arg angle_enable_null=false
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Chromium's toolchain on chromium/7151 needs Visual Studio 2022,
+          # which windows-2025 no longer has.
+          - name: x64
+            runner: windows-2022
+            mode: windows-x64
+            branch: chromium/7151
+            d3d11_only: false
+          - name: x64-d3d11-only
+            runner: windows-2022
+            mode: windows-x64
+            branch: chromium/7151
+            d3d11_only: true
+          - name: arm64-d3d11-only
+            runner: windows-2022
+            mode: windows-arm64
+            branch: chromium/7151
+            d3d11_only: true
+          - name: x64-chromium-8205
+            runner: windows-2025
+            mode: windows-x64
+            branch: chromium/8205
+            d3d11_only: true
+    name: build (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 240
+    steps:
+      - name: Checkout angle-builder
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install angle-builder
+        run: pip install .
+
+      - name: Build artifacts for ${{ matrix.mode }}
+        shell: pwsh
+        run: |
+          $extra = if ('${{ matrix.d3d11_only }}' -eq 'true') { $env:D3D11_ONLY -split ' ' } else { @() }
+          angle-builder ${{ matrix.mode }} --branch ${{ matrix.branch }} --storage-folder C:\ab --artifact-output-folder $env:ANGLE_BUILDER_OUTPUT_FOLDER @extra
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Sizes
+        if: always()
+        shell: pwsh
+        run: |
+          $out = Get-ChildItem C:\ab -Directory -Filter 'angle-*' | Select-Object -First 1
+          Get-Content "$($out.FullName)\out\${{ matrix.mode }}\args.gn" -ErrorAction SilentlyContinue
+          Get-ChildItem "$($out.FullName)\out\${{ matrix.mode }}\*.dll" -ErrorAction SilentlyContinue | Format-Table Name, Length
+          Get-ChildItem $env:ANGLE_BUILDER_OUTPUT_FOLDER -ErrorAction SilentlyContinue | Format-Table Name, Length
+          Get-PSDrive C | Format-Table Used, Free
+
+      - name: Store artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: angle-${{ matrix.name }}
+          path: ${{ env.ANGLE_BUILDER_OUTPUT_FOLDER }}
+
+  smoke:
+    needs: build
+    if: always()
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {artifact: x64, runner: windows-2025, arch: x64}
+          - {artifact: x64-d3d11-only, runner: windows-2025, arch: x64}
+          - {artifact: x64-chromium-8205, runner: windows-2025, arch: x64}
+          - {artifact: arm64-d3d11-only, runner: windows-11-arm, arch: arm64}
+          - {artifact: x64-d3d11-only, runner: windows-11-arm, arch: x64}
+    name: smoke (${{ matrix.artifact }} on ${{ matrix.runner }}, ${{ matrix.arch }} Python)
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: ${{ matrix.arch }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: angle-${{ matrix.artifact }}
+          path: artifact
+
+      - name: Extract
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory angle | Out-Null
+          tar -xzf (Get-ChildItem artifact\*.tar.gz).FullName -C angle
+          Get-ChildItem angle | Format-Table Name, Length
+
+      - name: Smoke test (default adapter)
+        run: python ci/egl_smoke.py angle
+
+      - name: Smoke test (WARP)
+        run: python ci/egl_smoke.py angle --warp

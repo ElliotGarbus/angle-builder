@@ -1,6 +1,7 @@
 import logging
 import os
 import subprocess
+import sys
 
 from angle_builder.storage import StorageFolderManager
 
@@ -63,3 +64,8 @@ class DepotTools:
             self._clone_darwin_linux()
 
         self._ensure_depot_tools_is_in_path()
+
+        if sys.platform == "win32":
+            # Use the locally installed Visual Studio: the default is a
+            # toolchain package only Google employees can download.
+            os.environ.setdefault("DEPOT_TOOLS_WIN_TOOLCHAIN", "0")
